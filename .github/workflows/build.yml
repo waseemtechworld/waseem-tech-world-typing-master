@@ -1,0 +1,88 @@
+name: Build WASEEM TECH WORLD TYPING MASTER Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'WASEEM_TECH_WORLD_TYPING_MASTER_SOURCE.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-installer:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v4
+
+      - name: Locate and extract the WTW source package
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'WASEEM_TECH_WORLD_TYPING_MASTER_SOURCE.zip'
+          if (!(Test-Path $zip)) { throw 'The WTW source ZIP is missing from the repository root.' }
+          $dest = Join-Path $env:RUNNER_TEMP 'wtw-typing-master-source'
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $project = Get-ChildItem -Path $dest -Directory -Recurse | Where-Object {
+            (Test-Path (Join-Path $_.FullName 'app\main.py')) -and
+            (Test-Path (Join-Path $_.FullName 'resources\8th lesson.txt')) -and
+            (Test-Path (Join-Path $_.FullName 'assets\wtw_typing.ico')) -and
+            (Test-Path (Join-Path $_.FullName 'installer.iss'))
+          } | Select-Object -First 1
+          if (!$project) { throw 'WTW source project is incomplete.' }
+          "WTW_PROJECT_DIR=$($project.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Building source at $($project.FullName)"
+
+      - name: Set up 32-bit Python 3.8 for Windows 7 compatibility target
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.8.10'
+          architecture: 'x86'
+
+      - name: Install pinned build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade "pip<25.1"
+          python -m pip install "Pillow==10.4.0" "PyInstaller==5.13.2"
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          if (!(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { throw 'Inno Setup compiler was not installed.' }
+
+      - name: Verify original lessons and run automated tests
+        shell: pwsh
+        run: |
+          Set-Location $env:WTW_PROJECT_DIR
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build standalone Windows application
+        shell: pwsh
+        run: |
+          Set-Location $env:WTW_PROJECT_DIR
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name WaseemTechWorldTypingMaster --icon 'assets\wtw_typing.ico' --add-data 'assets;assets' --add-data 'resources;resources' 'app\main.py'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path 'dist\WaseemTechWorldTypingMaster.exe')) { throw 'Standalone application EXE was not created.' }
+
+      - name: Build single Setup.exe installer
+        shell: pwsh
+        run: |
+          Set-Location $env:WTW_PROJECT_DIR
+          New-Item -ItemType Directory -Path 'release' -Force | Out-Null
+          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' 'installer.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path 'release\WASEEM_TECH_WORLD_TYPING_MASTER_Setup.exe')) { throw 'Setup.exe was not created.' }
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WASEEM-TECH-WORLD-TYPING-MASTER-Setup
+          path: '${{ env.WTW_PROJECT_DIR }}\release\WASEEM_TECH_WORLD_TYPING_MASTER_Setup.exe'
+          if-no-files-found: error
+          retention-days: 30
